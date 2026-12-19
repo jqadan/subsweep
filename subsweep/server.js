@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseStatementCsv } from './lib/parse.js';
 import { detectSubscriptions, refundEmail } from './lib/detect.js';
 import { sampleTransactions } from './lib/sample.js';
-import * as basiq from './lib/basiq.js';
+import * as bank from './lib/bank.js';
 import * as users from './lib/users.js';
 import { createSessionCookie, createSessionToken, clearSessionCookie, readSession, verifyToken } from './lib/sessions.js';
 import { diffAnalyses, runMonitoringTick, CYCLE_DAYS } from './lib/monitor.js';
@@ -113,7 +113,7 @@ app.use('/api', (req, res, next) => {
     // the app makes — which looks like "Failed to fetch" with no server log.
     // The origin check above is what actually limits who gets a response.
     const asked = req.headers['access-control-request-headers'];
-    res.setHeader('Access-Control-Allow-Headers', asked || 'Content-Type, Authorization, X-SubSweep-Client, X-SubSweep-Platform, X-Workspace');
+    res.setHeader('Access-Control-Allow-Headers', asked || 'Content-Type, Authorization, X-SubSweep-Client, X-SubSweep-Platform, X-SubSweep-UI, X-Workspace');
     res.setHeader('Access-Control-Max-Age', '86400');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
   }
@@ -131,8 +131,29 @@ const LEGAL = {
   ABN_CLAUSE: process.env.LEGAL_ABN ? ` (ABN ${process.env.LEGAL_ABN})` : '',
   EMAIL: process.env.CONTACT_EMAIL || (process.env.EMAIL_FROM || '').match(/<([^>]+)>/)?.[1] || process.env.EMAIL_FROM || 'hello@subsweep.com.au',
   EFFECTIVE: process.env.LEGAL_EFFECTIVE || '5 September 2026',
-  YEAR: String(new Date().getFullYear())
+  YEAR: String(new Date().getFullYear()),
+  ...bankLegal()
 };
+
+// The bank-data provider as the CDR and privacy pages name it. The exact
+// legal relationship (for example "as a CDR representative of …") must match
+// the signed agreement, so it is a Railway setting (CDR_RELATIONSHIP) rather
+// than assumed here; without it the page says only what is true of any
+// arrangement: the data comes through an accredited data recipient.
+function bankLegal() {
+  const known = {
+    fiskil: { name: 'Fiskil', entity: 'Fiskil Pty Ltd', url: 'https://www.fiskil.com/legal/cdr-policy', label: 'fiskil.com' },
+    basiq: { name: 'Basiq', entity: 'Basiq Pty Ltd', url: 'https://www.basiq.io', label: 'basiq.io' }
+  }[bank.provider()] || { name: 'our data provider', entity: 'Our accredited data provider', url: '/cdr-policy', label: 'its website' };
+  return {
+    BANK_PROVIDER: known.name,
+    BANK_PROVIDER_ENTITY: known.entity,
+    BANK_POLICY_URL: known.url,
+    BANK_POLICY_LABEL: known.label,
+    BANK_RELATIONSHIP: process.env.CDR_RELATIONSHIP ||
+      `receives CDR data through <strong>${known.entity}</strong>, an accredited data recipient under the Consumer Data Right (accreditation held by ${known.name}).`
+  };
+}
 for (const page of ['privacy', 'cdr-policy', 'terms', 'delete-account']) {
   app.get(`/${page}`, (req, res) => {
     const html = fs.readFileSync(path.join(__dirname, 'public', 'legal', `${page}.html`), 'utf8')
@@ -175,7 +196,7 @@ app.get('/sitemap.xml', (req, res) => {
 
 // ---- Anonymous per-browser working state (transactions stay in memory only,
 // for logged-in and anonymous visitors alike) ----
-const workspaces = new Map(); // key (user id or anon ssid) -> { transactions, source, basiqUserId, demoPro }
+const workspaces = new Map(); // key (user id or anon ssid) -> { transactions, source, bankUserId, demoPro }
 
 function getContext(req, res) {
   const userId = readSession(req);
@@ -192,7 +213,7 @@ function getContext(req, res) {
       res.setHeader('Set-Cookie', `ssid=${key}; Path=/; HttpOnly; SameSite=Lax`);
     }
   }
-  if (!workspaces.has(key)) workspaces.set(key, { transactions: null, source: null, basiqUserId: null, demoPro: false });
+  if (!workspaces.has(key)) workspaces.set(key, { transactions: null, source: null, bankUserId: null, demoPro: false });
   return { user, key, ws: workspaces.get(key) };
 }
 
@@ -355,11 +376,12 @@ app.post('/api/account/delete', async (req, res) => {
   }
   // Revoke the bank consent first so it cannot outlive the account. A failure
   // here must not strand the user with an account they asked us to delete.
-  if (ctx.user.basiqUserId && basiq.basiqEnabled()) {
+  const bankUserId = bank.ownId(ctx.user.basiqUserId);
+  if (bankUserId) {
     try {
-      await basiq.deleteAllConnections(ctx.user.basiqUserId);
+      await bank.forgetUser(bankUserId);
     } catch (err) {
-      console.error('[delete] Basiq cleanup failed, deleting account anyway:', err.message);
+      console.error(`[delete] ${bank.providerName()} cleanup failed, deleting account anyway:`, err.message);
     }
   }
   // RevenueCat's copy of the customer goes too. This does not stop Apple
@@ -382,7 +404,11 @@ app.get('/api/config', (req, res) => {
   const ctx = getContext(req, res);
   res.json({
     // 'available' = production Basiq key, 'sandbox' = Basiq test banks only.
-    bankConnect: basiq.basiqEnabled() ? (basiq.basiqLive() ? 'available' : 'sandbox') : 'not-configured',
+    // 'available' | 'sandbox' (coming soon) | 'unavailable' (this app cannot
+    // sell the Pro it needs) | 'not-configured'. bankNeedsPro: connecting is
+    // a Pro feature with this provider (it charges per active consent).
+    bankConnect: bankAccess(req),
+    bankNeedsPro: bank.requiresPro() && !(isNativeClient(req) && !isIapClient(req)),
     billing: stripeEnabled() ? (stripeMode() === 'live' ? 'stripe' : 'stripe-test') : 'demo',
     pro: isNativeClient(req) && !isIapClient(req) ? false : isPro(ctx),
     proEndsAt: isNativeClient(req) ? null : ctx.user?.proEndsAt || null,
@@ -517,45 +543,73 @@ app.get('/api/monitoring/unsubscribe', (req, res) => {
   res.send('Monthly reminders are off. You can re-enable monitoring any time in the app.');
 });
 
-// ---- Bank connect (Basiq, sandbox-ready) ----
+// ---- Bank connect (lib/bank.js picks Fiskil or Basiq) ----
+// A provider that charges per active consent (Fiskil) is Pro-only, and only
+// where Pro can be bought: the website, or the iPhone app with In-App
+// Purchase. Other apps show bank connect as unavailable, without a word about
+// Pro (store rules).
+const appCannotSellPro = (req) => isNativeClient(req) && !isIapClient(req);
+
+function bankAccess(req) {
+  if (!bank.enabled()) return 'not-configured';
+  if (!bank.live()) return 'sandbox';
+  if (bank.requiresPro() && appCannotSellPro(req)) {
+    // Builds before X-SubSweep-UI: 2 do not know 'unavailable' and would show
+    // setup text; "coming soon" is what they already display.
+    return Number(req.headers['x-subsweep-ui'] || 0) >= 2 ? 'unavailable' : 'sandbox';
+  }
+  return 'available';
+}
+
+const bankAllowed = (req, ctx) =>
+  !bank.requiresPro() || Boolean(ctx.user && isPro(ctx) && !appCannotSellPro(req));
+
+function bankUserFor(ctx) {
+  if (!ctx.ws.bankUserId && ctx.user?.basiqUserId) ctx.ws.bankUserId = bank.ownId(ctx.user.basiqUserId);
+  return ctx.ws.bankUserId;
+}
+
 app.post('/api/bank/connect', async (req, res) => {
   const ctx = getContext(req, res);
-  if (!basiq.basiqEnabled()) {
-    return res.status(400).json({ error: 'Bank connect is not configured (set BASIQ_API_KEY). Use statement upload instead.' });
+  if (!bank.enabled()) {
+    return res.status(400).json({ error: 'Bank connect is not configured. Use statement upload instead.' });
+  }
+  if (!bankAllowed(req, ctx)) {
+    return res.status(402).json(appCannotSellPro(req)
+      ? { error: 'Bank connection is not available in this app yet. Upload a CSV statement instead — it works with every Australian bank.' }
+      : { error: ctx.user ? 'Connecting your bank is part of SubSweep Pro.' : 'Create an account and upgrade to Pro to connect your bank.', needsPro: true });
   }
   try {
-    if (!ctx.ws.basiqUserId) {
-      if (ctx.user?.basiqUserId) {
-        ctx.ws.basiqUserId = ctx.user.basiqUserId;
-      } else {
-        const email = ctx.user?.email || `subsweep+${ctx.key.slice(0, 8)}@example.com`;
-        const bUser = await basiq.createUser(email);
-        ctx.ws.basiqUserId = bUser.id;
-        // Persist for account holders so monitoring can auto-sync monthly
-        if (ctx.user) users.updateUser(ctx.user.id, { basiqUserId: bUser.id });
-      }
+    if (!bankUserFor(ctx)) {
+      const email = ctx.user?.email || `subsweep+${ctx.key.slice(0, 8)}@example.com`;
+      const created = await bank.createUser(email);
+      ctx.ws.bankUserId = created.id;
+      // Persist for account holders so monitoring can auto-sync monthly
+      if (ctx.user) users.updateUser(ctx.user.id, { basiqUserId: bank.storedId(created.id) });
     }
-    const token = await basiq.clientToken(ctx.ws.basiqUserId);
-    res.json({ consentUrl: `https://consent.basiq.io/home?token=${encodeURIComponent(token)}` });
+    res.json({ consentUrl: await bank.consentUrl(ctx.ws.bankUserId, { baseUrl: baseUrlOf(req) }) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-function basiqUserFor(ctx) {
-  if (!ctx.ws.basiqUserId && ctx.user?.basiqUserId) ctx.ws.basiqUserId = ctx.user.basiqUserId;
-  return ctx.ws.basiqUserId;
-}
+// Where the provider's hosted consent page sends the person afterwards. The
+// app or the other browser tab is already polling, so these only say so.
+const bankReturnPage = (title, body) => `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><link rel="stylesheet" href="/legal/_style.css" /><title>${title} — SubSweep</title></head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`;
+app.get('/bank/done', (req, res) => res.type('html').send(bankReturnPage('Bank connected',
+  'You can close this page and go back to SubSweep — your subscriptions will appear there in a moment.')));
+app.get('/bank/cancelled', (req, res) => res.type('html').send(bankReturnPage('No bank connected',
+  'Nothing was shared. You can close this page and go back to SubSweep, where uploading a CSV statement still works.')));
 
 // Which bank(s) this session is connected to — drives the connect / re-sync /
 // disconnect buttons so users always know what state they're in.
 app.get('/api/bank/status', async (req, res) => {
   const ctx = getContext(req, res);
-  if (!basiq.basiqEnabled()) return res.json({ configured: false, connected: false, connections: [] });
-  const basiqUserId = basiqUserFor(ctx);
-  if (!basiqUserId) return res.json({ configured: true, connected: false, connections: [] });
+  if (!bank.enabled()) return res.json({ configured: false, connected: false, connections: [] });
+  const bankUserId = bankAllowed(req, ctx) ? bankUserFor(ctx) : null;
+  if (!bankUserId) return res.json({ configured: true, connected: false, connections: [] });
   try {
-    const connections = await basiq.getConnectionSummaries(basiqUserId);
+    const connections = await bank.getConnectionSummaries(bankUserId);
     res.json({ configured: true, connected: connections.length > 0, connections, source: ctx.ws.source });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -563,12 +617,13 @@ app.get('/api/bank/status', async (req, res) => {
 });
 
 // Remove the bank connection(s) so the user can connect a different bank.
+// Always allowed, Pro or not: stopping sharing must never be gated.
 app.post('/api/bank/disconnect', async (req, res) => {
   const ctx = getContext(req, res);
-  const basiqUserId = basiq.basiqEnabled() ? basiqUserFor(ctx) : null;
-  if (!basiqUserId) return res.json({ ok: true, removed: 0 });
+  const bankUserId = bank.enabled() ? bankUserFor(ctx) : null;
+  if (!bankUserId) return res.json({ ok: true, removed: 0 });
   try {
-    const removed = await basiq.deleteAllConnections(basiqUserId);
+    const removed = await bank.deleteAllConnections(bankUserId);
     if (ctx.ws.source === 'bank') { ctx.ws.transactions = null; ctx.ws.source = null; }
     res.json({ ok: true, removed });
   } catch (err) {
@@ -578,13 +633,13 @@ app.post('/api/bank/disconnect', async (req, res) => {
 
 app.post('/api/bank/sync', async (req, res) => {
   const ctx = getContext(req, res);
-  if (!basiq.basiqEnabled() || !basiqUserFor(ctx)) {
+  if (!bank.enabled() || !bankAllowed(req, ctx) || !bankUserFor(ctx)) {
     return res.status(400).json({ error: 'No bank connection in this session' });
   }
   try {
-    const connections = await basiq.getConnections(ctx.ws.basiqUserId);
+    const connections = await bank.getConnections(ctx.ws.bankUserId);
     if (!connections.length) return res.json({ ok: false, reason: 'no-connections' });
-    const transactions = await basiq.getTransactions(ctx.ws.basiqUserId);
+    const transactions = await bank.getTransactions(ctx.ws.bankUserId);
     if (!transactions.length) return res.json({ ok: false, reason: 'no-transactions-yet' });
     ctx.ws.transactions = transactions;
     ctx.ws.source = 'bank';
@@ -649,7 +704,7 @@ setInterval(discoverIap, 30 * 60 * 1000).unref();
 
 app.listen(PORT, () => {
   console.log(`SubSweep running at http://localhost:${PORT}`);
-  console.log(`Bank connect: ${basiq.basiqEnabled() ? (basiq.basiqLive() ? 'Basiq PRODUCTION' : 'Basiq sandbox (test banks only)') : 'not configured (statement upload only)'}`);
+  console.log(`Bank connect: ${bank.enabled() ? `${bank.providerName()} ${bank.live() ? 'LIVE' : '(not live yet — shown as coming soon)'}${bank.requiresPro() ? ', Pro only' : ''}` : 'not configured (statement upload only)'}`);
   console.log(`Billing: ${stripeEnabled() ? `Stripe ${stripeMode().toUpperCase()} subscriptions + webhooks` : 'demo (simulated upgrade)'}`);
   console.log(`Monitoring: hourly tick, ${CYCLE_DAYS}-day cycle, email via ${emailBackend()}`);
 });

@@ -12,14 +12,23 @@ generated refund-request email, and per-merchant cancel links.
    Australian bank (CBA/Westpac/NAB/ANZ/ING/Up formats handled: signed Amount
    or Debit/Credit columns, dd/mm/yyyy and ISO dates, headerless CBA style).
    Processed in memory only; never written to disk.
-2. **Bank connect via Basiq (CDR / open banking)** — set `BASIQ_API_KEY` and
-   the Connect Bank button lights up, using Basiq's hosted consent UI. A free
-   sandbox key from [basiq.io](https://basiq.io) connects simulated test banks
-   immediately; production access requires a CDR representative agreement
-   with Basiq (or Frollo/Adatree). The app shows which bank is connected
-   and offers **Re-sync** and **Disconnect / switch bank** (deletes the Basiq
-   connections via `POST /api/bank/disconnect`), so changing banks is an
-   explicit in-app step rather than something done inside Basiq's UI.
+2. **Bank connect (CDR / open banking)** — `lib/bank.js` picks the provider
+   from the keys that are set: **Fiskil** (`lib/fiskil.js`, "Fiskil Link":
+   Fiskil-hosted consent, pay-as-you-go per monthly active consent) when
+   `FISKIL_CLIENT_ID`/`FISKIL_CLIENT_SECRET` exist, otherwise **Basiq**
+   (`lib/basiq.js`) when `BASIQ_API_KEY` does. The app shows which bank is
+   connected and offers **Re-sync** and **Disconnect / switch bank** (revokes
+   the consent via `POST /api/bank/disconnect`).
+
+   With Fiskil every active consent costs money each month, so connecting a
+   bank is a **Pro feature**, offered only where Pro can be bought (the
+   website, and the iPhone app once In-App Purchase is on); other apps show it
+   as "not available here yet" without mentioning Pro. The hourly monitoring
+   tick revokes the bank link of any account whose Pro has ended
+   (`revokeLapsedBankLinks` in `lib/monitor.js`), and account deletion removes
+   the person from Fiskil entirely. Before go-live, run the Fiskil check
+   (`store/fiskil-check.mjs`, workflow `fiskil-check.yml`): it prints the field
+   names of a real transaction and confirms the mapper reads them.
 3. **Sample data** — one click, seeded with a price hike, a refund-window
    charge, and a lapsed subscription so the demo shows every feature.
 
@@ -139,7 +148,10 @@ npm start        # http://localhost:3100
 | Env var | Effect |
 | --- | --- |
 | `PORT` | default 3100 |
-| `BASIQ_API_KEY` | enables bank connect (sandbox or production key) |
+| `FISKIL_CLIENT_ID`, `FISKIL_CLIENT_SECRET` | Fiskil API key (Console → Settings → API Keys); takes precedence over Basiq |
+| `FISKIL_LIVE` | `true` once Fiskil has approved production access; until then Connect bank reads "coming soon" |
+| `CDR_RELATIONSHIP` | the exact wording of SubSweep's CDR relationship for the CDR policy page, as the provider agreement states it (e.g. `uses CDR data as a <strong>CDR representative of Fiskil Pty Ltd</strong>, an accredited data recipient.`); without it the page uses a neutral sentence |
+| `BASIQ_API_KEY` | enables bank connect through Basiq (sandbox or production key) when no Fiskil key is set |
 | `BASIQ_LIVE` | `true` once Basiq has enabled the application for real institutions; until then the Connect bank button is disabled and reads "coming soon", since a sandbox key only reaches test banks |
 | `STRIPE_SECRET_KEY` | `sk_test_...` or `sk_live_...` enables Stripe subscription checkout (test mode is labelled in the UI) |
 | `REVENUECAT_SECRET_KEY` | RevenueCat v2 secret key — enables Pro through Apple In-App Purchase in the iPhone app; see `mobile/README.md` |

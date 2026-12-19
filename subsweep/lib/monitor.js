@@ -7,7 +7,7 @@
 // the next cycle.
 
 import * as users from './users.js';
-import * as basiq from './basiq.js';
+import * as bank from './bank.js';
 import { detectSubscriptions } from './detect.js';
 import { sendEmail } from './email.js';
 import { signToken } from './sessions.js';
@@ -109,8 +109,27 @@ function formatAud(n) {
   return `A$${Number(n).toFixed(2)}`;
 }
 
-export async function runMonitoringTick({ now = Date.now(), baseUrl = process.env.BASE_URL || 'http://localhost:3100' } = {}) {
+// With a provider that bills per active consent, a connection must not
+// outlive the Pro that pays for it — whether Pro ended through Stripe, Apple
+// or a lapsed period. Revoked here, hourly, so the cost stops within the hour.
+export async function revokeLapsedBankLinks() {
   const results = [];
+  if (!bank.requiresPro()) return results;
+  for (const user of users.findAll()) {
+    const id = bank.ownId(user.basiqUserId);
+    if (!id || users.hasPro(user)) continue;
+    try {
+      const removed = await bank.deleteAllConnections(id);
+      if (removed) results.push({ userId: user.id, action: 'bank-link-revoked-pro-ended', removed });
+    } catch (err) {
+      results.push({ userId: user.id, action: 'error', error: `revoke: ${err.message}` });
+    }
+  }
+  return results;
+}
+
+export async function runMonitoringTick({ now = Date.now(), baseUrl = process.env.BASE_URL || 'http://localhost:3100' } = {}) {
+  const results = await revokeLapsedBankLinks();
   for (const user of users.findAll()) {
     const m = user.monitoring;
     if (!m?.enabled) continue;
@@ -119,9 +138,10 @@ export async function runMonitoringTick({ now = Date.now(), baseUrl = process.en
     if (daysSince(m.lastReminderAt, now) < CYCLE_DAYS) continue;
 
     try {
-      if (basiq.basiqEnabled() && user.basiqUserId) {
+      const bankUserId = bank.ownId(user.basiqUserId);
+      if (bank.live() && bankUserId && (!bank.requiresPro() || users.hasPro(user))) {
         // Live connection: refresh silently and email what changed.
-        const transactions = await basiq.getTransactions(user.basiqUserId);
+        const transactions = await bank.getTransactions(bankUserId);
         if (transactions.length) {
           const analysis = { ...detectSubscriptions(transactions), savedAt: new Date(now).toISOString(), source: 'bank' };
           const changes = diffAnalyses(user.savedAnalysis, analysis);

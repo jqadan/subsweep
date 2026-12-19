@@ -26,7 +26,7 @@ Inside the app the web code detects the native runtime and:
 - sends API calls to the live server with a bearer token (the same signed
   value the website keeps in its cookie) and a per-install workspace id, so
   statement uploads and logins work from the WebView origin;
-- opens Basiq consent, cancel guides and the legal pages in the system
+- opens the bank's consent page, cancel guides and the legal pages in the system
   browser and re-checks the bank connection when the app comes back;
 - never links to website billing. Apple and Google require their own billing
   for anything an app unlocks (see below).
@@ -178,10 +178,13 @@ npx cap open ios      # Xcode (macOS)
 Point the app at a local server with `SUBSWEEP_API_URL=http://10.0.2.2:3100
 npm run sync` (Android emulator) or your machine's LAN address (iOS).
 
-## When Basiq production access arrives
+## When bank connection goes live
 
-Nothing in this folder changes. `BASIQ_LIVE=true` on the server flips
-`/api/config` to `available`, the "coming soon" state disappears, and the app's
-Connect bank button starts the real consent flow in the system browser. The
+Nothing in this folder changes. `FISKIL_LIVE=true` (or `BASIQ_LIVE=true`) on
+the server flips `/api/config` to `available`, the "coming soon" state
+disappears, and the app's Connect bank button starts the real consent flow in
+the system browser. With Fiskil it is a Pro feature: the iPhone app offers it
+with In-App Purchase, and Android shows it as not available until Google Play
+Billing exists. The
 only edits are the landing-page wording in `../public/index.html`, which is
 not part of the app bundle.

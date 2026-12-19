@@ -108,6 +108,9 @@ function toast(msg, kind = 'ok', ms = 5000) {
 }
 
 async function api(path, opts = {}) {
+  // Tells the server this client understands every bank-connect state, so
+  // older app builds can be sent ones they know.
+  opts = { ...opts, headers: { ...(opts.headers || {}), 'X-SubSweep-UI': '2' } };
   if (NATIVE) {
     const headers = {
       ...(opts.headers || {}),
@@ -207,7 +210,7 @@ async function consumeSharedFile() {
 if (NATIVE) window.addEventListener('subsweepShare', consumeSharedFile);
 
 // ---------- bank connect ----------
-// Basiq consent happens in a separate tab, so we poll /api/bank/sync until a
+// The bank's consent happens in a separate tab, so we poll /api/bank/sync until a
 // connection with transactions shows up (or the user gives up), and also retry
 // the moment this tab regains focus.
 const bankButtons = () =>
@@ -220,12 +223,68 @@ function bankNames() {
   return bankState.connections.map((c) => c.institution).join(', ') || 'your bank';
 }
 
+// Connecting a bank is a Pro feature when the provider bills per connection
+// (config.bankNeedsPro). The server only sets it where Pro can be bought here.
+const bankLocked = () => config.bankConnect === 'available' && config.bankNeedsPro && !config.pro;
+
+// Sets the bank card, pill and buttons from config; re-run whenever config
+// changes (login, purchase).
+function applyBankConfig() {
+  const pill = $('#bankPill');
+  pill.classList.remove('good');
+  pill.title = '';
+  bankButtons().forEach((b) => { b.disabled = false; });
+  $('#bankOffer').hidden = true;
+  if (config.bankConnect === 'available') {
+    pill.textContent = bankLocked() ? '🏦 Bank connect: Pro' : '🏦 Bank connect ready';
+    pill.classList.toggle('good', !bankLocked());
+    $('#bankConnectBtn').textContent = bankLocked() ? 'Connect bank (Pro)' : 'Connect bank';
+    $('#bankHint').textContent = bankLocked()
+      ? 'Connecting your bank is part of SubSweep Pro: it reads your transactions directly and keeps watching for new charges every month. Uploading a CSV statement stays free.'
+      : 'Read-only access through the regulated Consumer Data Right. You choose the accounts, and can stop sharing at any time.';
+  } else if (config.bankConnect === 'sandbox') {
+    // The provider has not switched on live banks yet, so the feature is not
+    // offered: the button is disabled and reads "coming soon".
+    pill.textContent = '🏦 Bank connect: coming soon';
+    pill.title = 'Direct bank connection is being finalised. Upload a CSV statement for your real accounts.';
+    $('#bankConnectBtn').textContent = 'Connect bank — coming soon';
+    bankButtons().forEach((b) => { b.disabled = true; });
+    $('#bankHint').textContent = 'Coming soon: we are completing open-banking (CDR) access with our data provider. Until then, upload a CSV statement — it works with every Australian bank.';
+  } else if (config.bankConnect === 'unavailable') {
+    // An app that cannot sell the Pro it needs: say nothing about Pro.
+    pill.textContent = '🏦 Bank connect: not in this app yet';
+    $('#bankConnectBtn').textContent = 'Connect bank — not available here yet';
+    bankButtons().forEach((b) => { b.disabled = true; });
+    $('#bankHint').textContent = 'Direct bank connection is not available in this app yet. Upload a CSV statement — it works with every Australian bank.';
+  } else {
+    pill.textContent = '🏦 Bank connect: not set up';
+    bankButtons().forEach((b) => { b.disabled = true; });
+    $('#bankHint').textContent = 'Direct bank connection is not set up on this server. Upload a CSV statement instead.';
+  }
+  renderBankState();
+}
+
+// Pro is needed first: Apple's purchase sheet in the iPhone app, Stripe on the web.
+function offerProForBank() {
+  if (NATIVE && config.iap) {
+    const box = $('#bankOffer');
+    box.hidden = false;
+    renderIapOffer(box, '🏦 Connect your bank with SubSweep Pro');
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } else if (!NATIVE) {
+    toast('Connecting your bank is part of SubSweep Pro.', 'ok', 6000);
+    upgrade();
+  }
+}
+
 function renderBankState() {
   const connected = bankState.configured && bankState.connected;
   $('#bankNotConnected').hidden = connected;
   $('#bankConnected').hidden = !connected;
   $('#bankName').textContent = bankNames();
-  $('#resultsBankBtn').textContent = connected ? `🔄 Re-sync ${bankNames()}` : '🏦 Connect bank';
+  const offState = { sandbox: '🏦 Connect bank — coming soon', unavailable: '🏦 Connect bank — not available here yet', 'not-configured': '🏦 Connect bank' }[config.bankConnect];
+  $('#resultsBankBtn').textContent = connected ? `🔄 Re-sync ${bankNames()}`
+    : offState || (bankLocked() ? '🏦 Connect bank (Pro)' : '🏦 Connect bank');
   $('#resultsDisconnectBtn').hidden = !connected;
 }
 
@@ -288,7 +347,7 @@ async function trySync() {
       ? 'Bank connected — waiting for transactions to arrive…'
       : `Waiting for you to finish the bank consent ${CONSENT_WHERE}…`, { cancellable: true });
   } catch (err) {
-    // Session lost its Basiq user (e.g. server restart): stop and let the user retry.
+    // Session lost its bank-provider user (e.g. server restart): stop and let the user retry.
     stopBankPoll();
     toast(err.message, 'err', 8000);
   } finally {
@@ -330,6 +389,7 @@ function startBankPoll() {
 }
 
 async function connectBank() {
+  if (bankLocked()) return offerProForBank();
   // Already connected? The button reads "Re-sync" — just pull fresh data.
   if (bankState.connected && !bankPoll) return resyncBank();
   // Clicking again while waiting starts a fresh consent (new token, new tab).
@@ -349,6 +409,10 @@ async function connectBank() {
     startBankPoll();
   } catch (err) {
     toast(err.message, 'err', 8000);
+    if (/Pro/.test(err.message)) {
+      config = await api('/api/config').catch(() => config);
+      applyBankConfig();
+    }
   }
 }
 
@@ -374,7 +438,7 @@ async function resyncBank() {
 }
 
 async function disconnectBank() {
-  const ok = confirm(`Disconnect ${bankNames()}?\n\nThis removes the bank connection from SubSweep and Basiq. ` +
+  const ok = confirm(`Disconnect ${bankNames()}?\n\nThis stops sharing and removes the bank connection from SubSweep. ` +
     'Your saved results stay in your account. You can then connect the same or a different bank.');
   if (!ok) return;
   const btns = bankButtons();
@@ -463,7 +527,7 @@ async function loadAnalysis() {
   if (NATIVE && config.iap) {
     upsell.classList.remove('plain');
     upsell.hidden = !(data.lockedCount > 0);
-    if (!upsell.hidden) renderIapOffer(upsell, data.lockedCount);
+    if (!upsell.hidden) renderIapOffer(upsell, `🔒 ${data.lockedCount} more subscription${data.lockedCount === 1 ? '' : 's'} found`);
   } else if (NATIVE) {
     // Store rules: no mention of Pro or of anything locked. A plain statement
     // of what the list is, so a shorter list than the count is not a mystery.
@@ -597,10 +661,11 @@ async function currentPackage() {
   return offering?.monthly || offering?.availablePackages?.[0] || null;
 }
 
-async function renderIapOffer(box, lockedCount) {
+async function renderIapOffer(box, title) {
+  const bank = config.bankConnect === 'available' && config.bankNeedsPro ? ', connects to your bank' : '';
   box.innerHTML = `
-    <h3>🔒 ${lockedCount} more subscription${lockedCount === 1 ? '' : 's'} found</h3>
-    <p>SubSweep Pro shows every subscription, drafts refund-request emails and keeps monitoring for new charges.</p>
+    <h3>${title}</h3>
+    <p>SubSweep Pro shows every subscription${bank}, drafts refund-request emails and keeps monitoring for new charges.</p>
     <p class="fine" id="iapTerms">Loading price…</p>
     <button class="btn primary" id="iapBuy" disabled>Subscribe</button>
     <p class="fine" style="margin-top:12px">
@@ -640,6 +705,8 @@ async function afterIapChange(message) {
   const out = await api('/api/iap/sync', { method: 'POST' });
   config = await api('/api/config');
   renderPills();
+  applyBankConfig();
+  refreshBankStatus();
   loadAnalysis();
   toast(out.pro ? message : 'No active SubSweep Pro subscription was found for this Apple ID.', out.pro ? 'ok' : 'err', 8000);
 }
@@ -771,6 +838,8 @@ $('#authForm').addEventListener('submit', async (e) => {
     // response: only the server knows what this client may show.
     config = await api('/api/config');
     renderPills();
+    applyBankConfig();
+    refreshBankStatus();
     renderVerifyBanner();
     toast(
       authMode === 'signup' ? 'Account created — check your inbox to confirm your email.'
@@ -883,24 +952,7 @@ function renderPills() {
     toast(err.message, 'err', 12000);
     return;
   }
-  if (config.bankConnect === 'available') {
-    $('#bankPill').textContent = '🏦 Bank connect ready';
-    $('#bankPill').classList.add('good');
-  } else if (config.bankConnect === 'sandbox') {
-    // A sandbox key only reaches Basiq's simulated banks, so the feature is
-    // not offered yet: the button is disabled and reads "coming soon" until
-    // BASIQ_LIVE=true, which needs Basiq's CDR onboarding to complete.
-    $('#bankPill').textContent = '🏦 Bank connect: coming soon';
-    $('#bankPill').title = 'Direct bank connection is being finalised. Upload a CSV statement for your real accounts.';
-    $('#bankConnectBtn').textContent = 'Connect bank — coming soon';
-    $('#resultsBankBtn').textContent = '🏦 Connect bank — coming soon';
-    bankButtons().forEach((b) => { b.disabled = true; });
-    $('#bankHint').textContent = 'Coming soon: we are completing open-banking (CDR) accreditation with our data provider. Until then, upload a CSV statement — it works with every Australian bank.';
-  } else {
-    $('#bankPill').textContent = '🏦 Bank connect: needs BASIQ_API_KEY';
-    bankButtons().forEach((b) => { b.disabled = true; });
-    $('#bankHint').textContent = 'Set BASIQ_API_KEY to enable (free sandbox key from basiq.io works).';
-  }
+  applyBankConfig();
   renderPills();
   renderVerifyBanner();
   refreshBankStatus();
