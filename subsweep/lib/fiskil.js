@@ -139,6 +139,20 @@ export async function deleteAllConnections(endUserId) {
   return consents.length;
 }
 
+// Keeps the oldest `max` consents and revokes the rest, so opening several
+// consent tabs at once cannot run past the per-account bank limit.
+export async function trimConnections(endUserId, max) {
+  const consents = await getConnections(endUserId);
+  if (consents.length <= max) return 0;
+  const byAge = [...consents].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+  const extra = byAge.slice(max);
+  for (const c of extra) {
+    const id = arrangementOf(c);
+    if (id) await api('DELETE', `/consent/${encodeURIComponent(id)}`, null, { allow404: true });
+  }
+  return extra.length;
+}
+
 // Account deletion: revoke, then remove Fiskil's record of the person.
 export async function forgetEndUser(endUserId) {
   await deleteAllConnections(endUserId).catch(() => {});

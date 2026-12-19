@@ -586,6 +586,12 @@ app.post('/api/bank/connect', async (req, res) => {
       ctx.ws.bankUserId = created.id;
       // Persist for account holders so monitoring can auto-sync monthly
       if (ctx.user) users.updateUser(ctx.user.id, { basiqUserId: bank.storedId(created.id) });
+    } else if (Number.isFinite(bank.maxConnections())) {
+      const max = bank.maxConnections();
+      if ((await bank.getConnections(ctx.ws.bankUserId)).length >= max) {
+        return res.status(409).json({ limitReached: true,
+          error: `You've linked ${max === 1 ? 'a bank' : `${max} banks`}, the most one account can have. Disconnect first to link a different bank.` });
+      }
     }
     res.json({ consentUrl: await bank.consentUrl(ctx.ws.bankUserId, { baseUrl: baseUrlOf(req) }) });
   } catch (err) {
@@ -610,7 +616,9 @@ app.get('/api/bank/status', async (req, res) => {
   if (!bankUserId) return res.json({ configured: true, connected: false, connections: [] });
   try {
     const connections = await bank.getConnectionSummaries(bankUserId);
-    res.json({ configured: true, connected: connections.length > 0, connections, source: ctx.ws.source });
+    const max = bank.maxConnections();
+    res.json({ configured: true, connected: connections.length > 0, connections, source: ctx.ws.source,
+      maxConnections: Number.isFinite(max) ? max : null });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -637,13 +645,14 @@ app.post('/api/bank/sync', async (req, res) => {
     return res.status(400).json({ error: 'No bank connection in this session' });
   }
   try {
+    await bank.enforceLimit(ctx.ws.bankUserId);
     const connections = await bank.getConnections(ctx.ws.bankUserId);
     if (!connections.length) return res.json({ ok: false, reason: 'no-connections' });
     const transactions = await bank.getTransactions(ctx.ws.bankUserId);
     if (!transactions.length) return res.json({ ok: false, reason: 'no-transactions-yet' });
     ctx.ws.transactions = transactions;
     ctx.ws.source = 'bank';
-    res.json({ ok: true, transactionCount: transactions.length });
+    res.json({ ok: true, transactionCount: transactions.length, connectionCount: connections.length });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

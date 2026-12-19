@@ -214,7 +214,7 @@ if (NATIVE) window.addEventListener('subsweepShare', consumeSharedFile);
 // connection with transactions shows up (or the user gives up), and also retry
 // the moment this tab regains focus.
 const bankButtons = () =>
-  ['#bankConnectBtn', '#resultsBankBtn', '#bankResyncBtn', '#bankDisconnectBtn', '#resultsDisconnectBtn']
+  ['#bankConnectBtn', '#resultsBankBtn', '#bankAddBtn', '#bankResyncBtn', '#bankDisconnectBtn', '#resultsDisconnectBtn']
     .map((sel) => $(sel)).filter(Boolean);
 let bankPoll = null;
 let bankState = { configured: false, connected: false, connections: [] };
@@ -286,6 +286,11 @@ function renderBankState() {
   $('#resultsBankBtn').textContent = connected ? `🔄 Re-sync ${bankNames()}`
     : offState || (bankLocked() ? '🏦 Connect bank (Pro)' : '🏦 Connect bank');
   $('#resultsDisconnectBtn').hidden = !connected;
+  const max = bankState.maxConnections;
+  $('#bankAddBtn').hidden = !connected || !max || bankState.connections.length >= max;
+  if (max) {
+    $('#bankLimitNote').textContent = `You can link up to ${max === 1 ? 'one bank' : `${max} banks`} per account. To use a different bank, disconnect first, then connect the new one.`;
+  }
 }
 
 async function refreshBankStatus() {
@@ -336,16 +341,16 @@ async function trySync() {
   bankPoll.busy = true;
   try {
     const sync = await api('/api/bank/sync', { method: 'POST' });
-    if (sync.ok) {
+    if (sync.ok && (sync.connectionCount ?? 1) > bankPoll.baseline) {
       stopBankPoll();
       await refreshBankStatus();
       toast(`Connected to ${bankNames()} — synced ${sync.transactionCount} transactions`);
       await loadAnalysis();
       return true;
     }
-    setBankStatus(sync.reason === 'no-transactions-yet'
-      ? 'Bank connected — waiting for transactions to arrive…'
-      : `Waiting for you to finish the bank consent ${CONSENT_WHERE}…`, { cancellable: true });
+    setBankStatus(sync.ok || sync.reason !== 'no-transactions-yet'
+      ? `Waiting for you to finish the bank consent ${CONSENT_WHERE}…`
+      : 'Bank connected — waiting for transactions to arrive…', { cancellable: true });
   } catch (err) {
     // Session lost its bank-provider user (e.g. server restart): stop and let the user retry.
     stopBankPoll();
@@ -356,11 +361,13 @@ async function trySync() {
   return false;
 }
 
-function startBankPoll() {
+// `baseline` = banks already linked, so adding a second bank waits for it
+// rather than finishing on the first bank's transactions.
+function startBankPoll(baseline = 0) {
   stopBankPoll();
   const started = Date.now();
   const MAX_MS = 15 * 60 * 1000;
-  bankPoll = { busy: false, timer: null, onFocus: null };
+  bankPoll = { busy: false, timer: null, onFocus: null, baseline };
   bankPoll.onFocus = () => { if (!document.hidden) trySync(); };
   bankPoll.timer = setInterval(async () => {
     if (Date.now() - started > MAX_MS) {
@@ -383,16 +390,17 @@ function startBankPoll() {
   // re-sync / disconnect actions pause while we wait.
   bankButtons().forEach((b) => {
     b.classList.add('waiting');
-    if (!['bankConnectBtn', 'resultsBankBtn'].includes(b.id)) b.disabled = true;
+    if (!['bankConnectBtn', 'resultsBankBtn', 'bankAddBtn'].includes(b.id)) b.disabled = true;
   });
   setBankStatus(`Waiting for you to finish the bank consent ${CONSENT_WHERE}…`, { cancellable: true });
 }
 
-async function connectBank() {
+async function connectBank({ add = false } = {}) {
   if (bankLocked()) return offerProForBank();
   // Already connected? The button reads "Re-sync" — just pull fresh data.
-  if (bankState.connected && !bankPoll) return resyncBank();
+  if (bankState.connected && !bankPoll && !add) return resyncBank();
   // Clicking again while waiting starts a fresh consent (new token, new tab).
+  const baseline = add || bankPoll?.baseline ? (bankPoll?.baseline ?? bankState.connections.length) : 0;
   stopBankPoll();
   try {
     const out = await api('/api/bank/connect', { method: 'POST' });
@@ -406,7 +414,7 @@ async function connectBank() {
       }
     }
     toast(`Complete the bank consent ${CONSENT_WHERE} — this page will update automatically.`, 'ok', 8000);
-    startBankPoll();
+    startBankPoll(baseline);
   } catch (err) {
     toast(err.message, 'err', 8000);
     if (/Pro/.test(err.message)) {
@@ -461,6 +469,7 @@ async function disconnectBank() {
 $('#bankConnectBtn').addEventListener('click', connectBank);
 $('#resultsBankBtn').addEventListener('click', connectBank);
 $('#bankResyncBtn').addEventListener('click', resyncBank);
+$('#bankAddBtn').addEventListener('click', () => connectBank({ add: true }));
 $('#bankDisconnectBtn').addEventListener('click', disconnectBank);
 $('#resultsDisconnectBtn').addEventListener('click', disconnectBank);
 

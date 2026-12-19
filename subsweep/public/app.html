@@ -54,9 +54,10 @@
             <p class="connected-line">✅ Connected to <strong id="bankName"></strong></p>
             <div class="btn-row">
               <button class="btn primary" id="bankResyncBtn">Re-sync transactions</button>
+              <button class="btn" id="bankAddBtn" hidden>Add another bank</button>
               <button class="btn" id="bankDisconnectBtn">Disconnect / switch bank</button>
             </div>
-            <p class="fine">To use a different bank, disconnect first — then Connect bank will
+            <p class="fine" id="bankLimitNote">To use a different bank, disconnect first — then Connect bank will
                open a fresh consent for the new bank.</p>
           </div>
           <p class="fine" id="bankHint"></p>

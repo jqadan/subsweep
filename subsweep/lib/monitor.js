@@ -141,6 +141,7 @@ export async function runMonitoringTick({ now = Date.now(), baseUrl = process.en
       const bankUserId = bank.ownId(user.basiqUserId);
       if (bank.live() && bankUserId && (!bank.requiresPro() || users.hasPro(user))) {
         // Live connection: refresh silently and email what changed.
+        await bank.enforceLimit(bankUserId);
         const transactions = await bank.getTransactions(bankUserId);
         if (transactions.length) {
           const analysis = { ...detectSubscriptions(transactions), savedAt: new Date(now).toISOString(), source: 'bank' };

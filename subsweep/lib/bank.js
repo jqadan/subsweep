@@ -45,6 +45,17 @@ export const getConnectionSummaries = (id) => impl().getConnectionSummaries(id);
 export const deleteAllConnections = (id) => impl().deleteAllConnections(id);
 export const getTransactions = (id) => impl().getTransactions(id);
 
+// Each Fiskil consent is billed monthly, so an account may link at most this
+// many banks (BANK_MAX_CONNECTIONS, default 2). Basiq has no limit here.
+export function maxConnections() {
+  if (provider() !== 'fiskil') return Infinity;
+  const n = parseInt(process.env.BANK_MAX_CONNECTIONS, 10);
+  return n > 0 ? n : 2;
+}
+export async function enforceLimit(id) {
+  return provider() === 'fiskil' ? fiskil.trimConnections(id, maxConnections()) : 0;
+}
+
 // Account deletion: everything the provider holds about the person goes.
 export async function forgetUser(id) {
   if (provider() === 'fiskil') return fiskil.forgetEndUser(id);

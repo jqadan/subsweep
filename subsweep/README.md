@@ -149,6 +149,7 @@ npm start        # http://localhost:3100
 | --- | --- |
 | `PORT` | default 3100 |
 | `FISKIL_CLIENT_ID`, `FISKIL_CLIENT_SECRET` | Fiskil API key (Console → Settings → API Keys); takes precedence over Basiq |
+| `BANK_MAX_CONNECTIONS` | most banks one account may link through Fiskil (default `2`); each consent is billed monthly, so a third is refused and extra consents opened in parallel are revoked on the next sync |
 | `FISKIL_LIVE` | `true` once Fiskil has approved production access; until then Connect bank reads "coming soon" |
 | `CDR_RELATIONSHIP` | the exact wording of SubSweep's CDR relationship for the CDR policy page, as the provider agreement states it (e.g. `uses CDR data as a <strong>CDR representative of Fiskil Pty Ltd</strong>, an accredited data recipient.`); without it the page uses a neutral sentence |
 | `BASIQ_API_KEY` | enables bank connect through Basiq (sandbox or production key) when no Fiskil key is set |
