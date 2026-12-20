@@ -1,0 +1,32 @@
+name: Fiskil check
+
+# Runs subsweep/store/fiskil-check.mjs against Fiskil's real API: prints the
+# field names (never values) of a real consent, account and transaction, and
+# whether lib/fiskil.js reads them. Triggered by editing
+# subsweep/store/fiskil-check.json. Needs the FISKIL_CLIENT_ID and
+# FISKIL_CLIENT_SECRET secrets.
+
+on:
+  push:
+    branches: [claude/subsweep-app]
+    paths:
+      - 'subsweep/store/fiskil-check.json'
+      - 'subsweep/store/fiskil-check.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the Fiskil API
+        working-directory: subsweep/store
+        env:
+          FISKIL_CLIENT_ID: ${{ secrets.FISKIL_CLIENT_ID }}
+          FISKIL_CLIENT_SECRET: ${{ secrets.FISKIL_CLIENT_SECRET }}
+        run: node fiskil-check.mjs
