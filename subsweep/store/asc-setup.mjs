@@ -192,7 +192,43 @@ async function main() {
     await api('PATCH', `/v1/appStoreVersions/${version.id}/relationships/build`, { type: 'builds', id: b.id });
     log(`version now uses build ${cfg.build}`);
   }
-  log('\nDone. Still yours: Paid Apps Agreement, then add the subscription to version 1.0 and Submit for Review.');
+  if (!cfg.submit) return log('\nDone. Still yours: add the subscription to version 1.0 and Submit for Review.');
+
+  // ---- submit: the subscription goes with the version, then (re)submit ----
+  const subState = (await api('GET', `/v1/subscriptions/${subscription.id}`)).data.attributes.state;
+  log(`\nsubscription state: ${subState}`);
+  if (subState === 'READY_TO_SUBMIT' || subState === 'DEVELOPER_ACTION_NEEDED' || subState === 'REJECTED') {
+    await api('POST', '/v1/subscriptionSubmissions', {
+      type: 'subscriptionSubmissions', relationships: { subscription: rel('subscriptions', subscription.id) }
+    });
+    log('subscription added to the submission (goes to review with version 1.0)');
+  }
+
+  const subs = await api('GET', `/v1/reviewSubmissions?filter[app]=${app.id}&filter[platform]=IOS&include=items&limit=20`);
+  for (const r of subs.data) log(`review submission ${r.id}: ${r.attributes.state}`);
+  let rs = subs.data.find((r) => ['UNRESOLVED_ISSUES', 'READY_FOR_REVIEW'].includes(r.attributes.state));
+  if (!rs) {
+    rs = (await api('POST', '/v1/reviewSubmissions', {
+      type: 'reviewSubmissions', attributes: { platform: 'IOS' }, relationships: { app: rel('apps', app.id) }
+    })).data;
+    log(`created review submission ${rs.id}`);
+  }
+  const items = await api('GET', `/v1/reviewSubmissions/${rs.id}/items?include=appStoreVersion&limit=20`);
+  for (const it of items.data) log(`  item ${it.id}: ${it.attributes.state} · version ${it.relationships?.appStoreVersion?.data?.id || '-'}`);
+  const hasVersion = items.data.some((it) => it.relationships?.appStoreVersion?.data?.id === version.id);
+  if (!hasVersion) {
+    await api('POST', '/v1/reviewSubmissionItems', {
+      type: 'reviewSubmissionItems', relationships: { reviewSubmission: rel('reviewSubmissions', rs.id), appStoreVersion: rel('appStoreVersions', version.id) }
+    });
+    log('  + version 1.0 added to the review submission');
+  }
+  for (const it of items.data.filter((x) => x.attributes.state === 'REJECTED')) {
+    await api('PATCH', `/v1/reviewSubmissionItems/${it.id}`, { type: 'reviewSubmissionItems', id: it.id, attributes: { resolved: true } })
+      .then(() => log(`  item ${it.id} marked resolved`), (e) => log(`  could not mark ${it.id} resolved: ${e.message}`));
+  }
+  await api('PATCH', `/v1/reviewSubmissions/${rs.id}`, { type: 'reviewSubmissions', id: rs.id, attributes: { submitted: true } });
+  const after = (await api('GET', `/v1/reviewSubmissions/${rs.id}`)).data.attributes.state;
+  log(`\nSubmitted for review: submission ${rs.id} is now ${after}`);
 }
 
 main().catch((err) => { console.error(`FAILED: ${err.message}`); process.exit(1); });
