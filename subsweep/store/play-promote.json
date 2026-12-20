@@ -1,0 +1,7 @@
+{
+  "versionCode": 28,
+  "from": "internal",
+  "to": "production",
+  "status": "completed",
+  "releaseNotes": "You can now share a CSV statement straight into SubSweep from your bank app or Files, plus smaller fixes."
+}

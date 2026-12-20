@@ -1,0 +1,28 @@
+name: Play promote
+
+# Runs subsweep/store/play-promote.mjs with the Play service-account key the
+# Android build uploads with. Triggered by editing subsweep/store/play-promote.json.
+
+on:
+  push:
+    branches: [claude/subsweep-app]
+    paths:
+      - 'subsweep/store/play-promote.json'
+      - 'subsweep/store/play-promote.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Promote
+        working-directory: subsweep/store
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        run: node play-promote.mjs
